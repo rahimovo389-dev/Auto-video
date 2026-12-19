@@ -1,0 +1,23 @@
+name: Make Video
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Kodi yuklab olish
+        uses: actions/checkout@v4
+
+      - name: FFmpeg o'rnatish
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+
+      - name: Videoni yasash
+        run: python3 make_video.py
+
+      - name: Tayyor videoni saqlash
+        uses: actions/upload-artifact@v4
+        with:
+          name: tayyor-video
+          path: output.mp4
