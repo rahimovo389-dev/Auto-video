@@ -1,26 +1,22 @@
 import asyncio
 import os
+import textwrap
 import urllib.parse
 import requests
 import edge_tts
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
 from moviepy.editor import (
     AudioFileClip,
     ImageClip,
-    TextClip,
     CompositeVideoClip,
     concatenate_videoclips,
 )
-from moviepy.config import change_settings
 
-# Linux / GitHub Actions uchun ImageMagick sozlamasi
-if os.path.exists("/usr/bin/convert"):
-    change_settings({"IMAGEMAGICK_BINARY": "/usr/bin/convert"})
-
-VOICE = "uz-UZ-SardorNeural"  # O'zbekcha jiddiy erkak ovozi
+VOICE = "uz-UZ-SardorNeural"
 WIDTH, HEIGHT = 1080, 1920
 OUTPUT_FILE = "stanislav_petrov_short.mp4"
 
-# 14 ta kino sahnasi (O'zbekcha matn + Realistik rasm prompti)
 SCENES = [
     {
         "text": "1983-yil 26-sentabr. Yer yuzi 30 daqiqadan keyin butunlay yo‘q bo‘lib ketishi mumkin edi.",
@@ -83,6 +79,44 @@ SCENES = [
 os.makedirs("temp", exist_ok=True)
 
 
+def get_font(size=56):
+    paths = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+    ]
+    for p in paths:
+        if os.path.exists(p):
+            return ImageFont.truetype(p, size)
+    return ImageFont.load_default()
+
+
+def create_subtitle_image(text, width=WIDTH, height=HEIGHT):
+    """ImageMagick siz, to'g'ridan-to'g'ri Pillow bilan shaffof subtitr chizadi."""
+    img = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    font = get_font(54)
+
+    wrapped = textwrap.wrap(text, width=28)
+    line_height = 72
+    total_height = len(wrapped) * line_height
+    y_start = height - 480 - (total_height // 2)
+
+    for i, line in enumerate(wrapped):
+        bbox = draw.textbbox((0, 0), line, font=font)
+        text_w = bbox[2] - bbox[0]
+        x = (width - text_w) // 2
+        y = y_start + i * line_height
+
+        # Qora soya/kontur (o'qishli bo'lishi uchun)
+        for dx in (-3, -2, 0, 2, 3):
+            for dy in (-3, -2, 0, 2, 3):
+                if dx != 0 or dy != 0:
+                    draw.text((x + dx, y + dy), line, font=font, fill=(0, 0, 0, 255))
+        draw.text((x, y), line, font=font, fill=(255, 255, 255, 255))
+
+    return np.array(img)
+
+
 async def generate_audio(text: str, output_path: str):
     communicate = edge_tts.Communicate(text, VOICE, rate="+5%", pitch="-2Hz")
     await communicate.save(output_path)
@@ -114,7 +148,6 @@ def make_scene_clip(idx: int, scene: dict):
     audio = AudioFileClip(audio_path)
     duration = audio.duration
 
-    # Rasmga silliq Zoom-in (Ken Burns) effekti
     img = (
         ImageClip(img_path)
         .resize(height=HEIGHT)
@@ -123,22 +156,8 @@ def make_scene_clip(idx: int, scene: dict):
         .set_position("center")
     )
 
-    # Ekrandagi o'zbekcha subtitr
-    txt = (
-        TextClip(
-            scene["text"],
-            fontsize=56,
-            color="white",
-            font="DejaVu-Sans-Bold",
-            stroke_color="black",
-            stroke_width=3,
-            method="caption",
-            size=(WIDTH - 140, None),
-            align="center",
-        )
-        .set_duration(duration)
-        .set_position(("center", HEIGHT - 480))
-    )
+    subtitle_arr = create_subtitle_image(scene["text"])
+    txt = ImageClip(subtitle_arr).set_duration(duration).set_position("center")
 
     video = CompositeVideoClip([img, txt], size=(WIDTH, HEIGHT)).set_audio(audio)
     return video
