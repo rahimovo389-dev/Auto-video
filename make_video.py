@@ -1,6 +1,8 @@
 import asyncio
 import os
+import shutil
 import textwrap
+import time
 import urllib.parse
 import requests
 import edge_tts
@@ -91,7 +93,6 @@ def get_font(size=56):
 
 
 def create_subtitle_image(text, width=WIDTH, height=HEIGHT):
-    """ImageMagick siz, to'g'ridan-to'g'ri Pillow bilan shaffof subtitr chizadi."""
     img = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
     font = get_font(54)
@@ -107,7 +108,6 @@ def create_subtitle_image(text, width=WIDTH, height=HEIGHT):
         x = (width - text_w) // 2
         y = y_start + i * line_height
 
-        # Qora soya/kontur (o'qishli bo'lishi uchun)
         for dx in (-3, -2, 0, 2, 3):
             for dy in (-3, -2, 0, 2, 3):
                 if dx != 0 or dy != 0:
@@ -122,28 +122,45 @@ async def generate_audio(text: str, output_path: str):
     await communicate.save(output_path)
 
 
-def download_image(prompt: str, output_path: str, seed: int):
+def create_fallback_image(output_path: str):
+    img = Image.new("RGB", (WIDTH, HEIGHT), (15, 20, 30))
+    img.save(output_path)
+
+
+def download_image(prompt: str, output_path: str, seed: int, prev_img: str = None):
     encoded = urllib.parse.quote(prompt)
     url = f"https://image.pollinations.ai/prompt/{encoded}?width=1080&height=1920&nologo=true&seed={seed}"
-    for attempt in range(3):
+    headers = {"User-Agent": "Mozilla/5.0"}
+
+    for attempt in range(4):
         try:
-            r = requests.get(url, timeout=60)
+            r = requests.get(url, headers=headers, timeout=60)
             if r.status_code == 200 and len(r.content) > 10000:
                 with open(output_path, "wb") as f:
                     f.write(r.content)
+                time.sleep(2)
                 return
+            print(f"Server javobi {r.status_code} (urinish {attempt+1}), kutilmoqda...")
         except Exception as e:
             print(f"Rasm yuklashda xatolik (urinish {attempt+1}): {e}")
-    raise RuntimeError(f"Rasm yuklab bo'lmadi: {prompt}")
+        time.sleep(4)
+
+    # Agar Pollinations javob bermasa, xato bermasdan zaxira rasm ishlatadi
+    if prev_img and os.path.exists(prev_img):
+        print("Zaxira: oldingi rasm ishlatildi.")
+        shutil.copy(prev_img, output_path)
+    else:
+        print("Zaxira: qorong'i fon yaratildi.")
+        create_fallback_image(output_path)
 
 
-def make_scene_clip(idx: int, scene: dict):
+def make_scene_clip(idx: int, scene: dict, prev_img: str = None):
     audio_path = f"temp/audio_{idx}.mp3"
     img_path = f"temp/img_{idx}.jpg"
 
     print(f"[{idx+1}/{len(SCENES)}] Ovoz va rasm tayyorlanmoqda...")
     asyncio.run(generate_audio(scene["text"], audio_path))
-    download_image(scene["prompt"], img_path, seed=100 + idx)
+    download_image(scene["prompt"], img_path, seed=100 + idx, prev_img=prev_img)
 
     audio = AudioFileClip(audio_path)
     duration = audio.duration
@@ -160,13 +177,15 @@ def make_scene_clip(idx: int, scene: dict):
     txt = ImageClip(subtitle_arr).set_duration(duration).set_position("center")
 
     video = CompositeVideoClip([img, txt], size=(WIDTH, HEIGHT)).set_audio(audio)
-    return video
+    return video, img_path
 
 
 def main():
     clips = []
+    last_img = None
     for i, scene in enumerate(SCENES):
-        clips.append(make_scene_clip(i, scene))
+        clip, last_img = make_scene_clip(i, scene, prev_img=last_img)
+        clips.append(clip)
 
     print("Barcha sahnalar birlashtirilmoqda...")
     final_video = concatenate_videoclips(clips, method="compose")
